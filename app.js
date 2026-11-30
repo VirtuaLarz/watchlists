@@ -79,7 +79,8 @@ onAuthStateChanged(auth, user => {
   S.uid = user.uid;
   $("#signin").hidden = true; $("#appView").hidden = false;
   ["#addBtn", "#manageBtn", "#settingsBtn"].forEach(s => $(s).hidden = false);
-  let t; const later = () => { clearTimeout(t); t = setTimeout(render, 60); };
+  let t; const later = () => { clearTimeout(t); t = setTimeout(() => { render(); if (S.pendingRoute) routeFromHash(); }, 60); };
+  S.pendingRoute = location.hash.startsWith("#/title/");
   const fail = () => toast("Lost the connection to your lists. Reload to reconnect.");
   S.unsub.push(onSnapshot(userCol("lists"), s => { S.lists = {}; s.forEach(d => S.lists[d.id] = d.data()); S.loaded.lists = true; later(); }, fail));
   S.unsub.push(onSnapshot(userCol("chunks"), s => { S.chunks = {}; s.forEach(d => S.chunks[d.id] = d.data()); S.loaded.chunks = true; later(); }, fail));
@@ -190,13 +191,15 @@ function render() {
   if (!rows.length) grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>${S.q ? "No matches" : "This list is empty"}</h2><p>${S.q ? "Try another spelling, or use + Add to find it on TMDB." : "Use + Add to find a title, or move one here from another list."}</p></div>`;
   const frag = document.createDocumentFragment();
   for (const [it, lst] of rows.slice(0, S.shown)) {
-    const b = document.createElement("button"); b.type = "button"; b.className = "card";
+    const b = document.createElement("a"); b.className = "card"; b.href = titleHash(it);
     b.appendChild(posterEl(it));
     const upcoming = it.d && it.d > todayISO;
     b.insertAdjacentHTML("beforeend", `<span class="t">${esc(it.n)}</span><span class="y">${upcoming ? `<em>Coming ${esc(fmtDate(it.d))}</em>` : esc(it.y || "")}${everyScope() ? ` · ${esc(lst.name)}` : ""}</span>`);
     const sk = `${keyOf(it)}@${lst.id}`;
     if (S.sel) { b.classList.add("selecting"); if (S.sel.has(sk)) b.classList.add("sel"); b.setAttribute("aria-pressed", String(S.sel.has(sk))); }
-    b.onclick = () => {
+    b.onclick = e => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return; // let the browser open a new tab
+      e.preventDefault();
       if (!S.sel) return openDetail(it, lst.id);
       if (S.sel.has(sk)) { S.sel.delete(sk); b.classList.remove("sel"); } else { S.sel.set(sk, { it, lid: lst.id }); b.classList.add("sel"); }
       b.setAttribute("aria-pressed", String(S.sel.has(sk))); renderSelBar();
@@ -246,11 +249,11 @@ function renderSelBar() {
 }
 
 /* ---------- sheets ---------- */
-function openSheet(build) {
+function openSheet(build, opts = {}) {
   const host = $("#sheetHost");
-  host.innerHTML = `<div class="scrim"></div><div class="sheet" role="dialog" aria-modal="true"><div class="in"></div></div>`;
+  host.innerHTML = `<div class="scrim"></div><div class="sheet${opts.wide ? " wide" : ""}" role="dialog" aria-modal="true"><div class="in"></div></div>`;
   const onKey = e => { if (e.key === "Escape") close(); };
-  const close = () => { host.innerHTML = ""; document.removeEventListener("keydown", onKey); };
+  const close = () => { host.innerHTML = ""; document.removeEventListener("keydown", onKey); opts.onClose?.(); };
   document.addEventListener("keydown", onKey);
   host.querySelector(".scrim").onclick = close;
   build(host.querySelector(".in"), close);
@@ -258,7 +261,32 @@ function openSheet(build) {
 }
 const listOptions = sel => listOrder().map(l => `<option value="${esc(l.id)}"${l.id === sel ? " selected" : ""}>${esc(l.name)}</option>`).join("");
 
+/* ---------- title pages: #/title/m/123 opens a title, so middle-click / ctrl-click opens it in a new tab ---------- */
+const titleHash = it => `#/title/${it.t}/${encodeURIComponent(it.i)}`;
+function clearHash() { if (location.hash.startsWith("#/title/")) history.replaceState(null, "", location.pathname + location.search); }
+function routeFromHash() {
+  const m = location.hash.match(/^#\/title\/([mt])\/(.+)$/); if (!m) return;
+  if (!(S.loaded.lists && S.loaded.chunks)) { S.pendingRoute = true; return; }
+  S.pendingRoute = false;
+  const k = `${m[1]}:${decodeURIComponent(m[2])}`, hit = allItems().find(([it]) => keyOf(it) === k);
+  if (hit) openDetail(hit[0], hit[1].id); else { clearHash(); toast("That title isn’t in your lists."); }
+}
+window.addEventListener("hashchange", routeFromHash);
+
+const INFO = new Map();
+async function titleInfo(it) {
+  const k = keyOf(it); if (INFO.has(k)) return INFO.get(k);
+  const d = await tmdb(`/${it.t === "t" ? "tv" : "movie"}/${encodeURIComponent(it.i)}`, { language: "en-US", append_to_response: "videos", include_video_language: "en,ja,null" });
+  INFO.set(k, d); return d;
+}
+function pickTrailer(vids) {
+  const rank = v => ({ Trailer: 0, Teaser: 1, Clip: 3, Featurette: 4 }[v.type] ?? 5) + (v.official ? 0 : 0.5) + (v.iso_639_1 === "en" ? 0 : 0.2);
+  return (vids || []).filter(v => v.site === "YouTube" && v.key).sort((a, b) => rank(a) - rank(b))[0] || null;
+}
+const fmtRuntime = m => m ? (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} m` : `${m} m`) : "";
+
 function openDetail(it, lid) {
+  if (location.hash !== titleHash(it)) history.replaceState(null, "", titleHash(it));
   openSheet((el, close) => {
     const tmdb = `https://www.themoviedb.org/${it.t === "t" ? "tv" : "movie"}/${encodeURIComponent(it.i)}`;
     el.innerHTML = `<div class="detail"><div id="dp"></div><div class="facts">
@@ -267,14 +295,28 @@ function openDetail(it, lid) {
         <div><dt>${it.t === "t" ? "First aired" : "Released"}</dt><dd>${esc(fmtDate(it.d))}</dd></div>
         <div><dt>Type</dt><dd>${it.t === "t" ? "TV show" : "Movie"}</dd></div>
         <div><dt>List</dt><dd>${esc(S.lists[lid]?.name)}</dd></div>
-        <div><dt>TMDB</dt><dd>${it.t === "t" ? "tv" : "movie"}/${esc(it.i)}</dd></div>
+        <div id="xf" style="display:contents"></div>
       </dl></div></div>
-      <a class="btn" href="${tmdb}" target="_blank" rel="noopener">Open on TMDB ↗</a>
+      <div id="about"><p class="status">${activeKey() ? "Loading description…" : "Add a TMDB key in Settings to see the description and trailer."}</p></div>
+      <div class="row"><a class="btn" href="${tmdb}" target="_blank" rel="noopener">Open on TMDB ↗</a></div>
       <label class="f" for="mv">Move to list<select id="mv">${listOptions(lid)}</select></label>
       <div class="row"><button class="btn primary" id="mvGo" type="button">Move</button><button class="btn danger" id="rm" type="button">Remove</button><button class="btn ghost" id="cl" type="button">Close</button></div>
       <div id="cf"></div>`;
     el.querySelector("#dp").appendChild(posterEl(it, true));
     el.querySelector("#cl").onclick = close;
+    if (activeKey()) titleInfo(it).then(d => {
+      const about = el.querySelector("#about"); if (!about) return;
+      const g = (d.genres || []).map(x => x.name).join(", ");
+      const len = it.t === "t" ? [d.number_of_seasons && `${d.number_of_seasons} season${d.number_of_seasons > 1 ? "s" : ""}`, d.number_of_episodes && `${d.number_of_episodes} episodes`].filter(Boolean).join(" · ") : fmtRuntime(d.runtime);
+      el.querySelector("#xf").innerHTML = [len && `<div><dt>${it.t === "t" ? "Length" : "Runtime"}</dt><dd>${esc(len)}</dd></div>`, g && `<div><dt>Genres</dt><dd>${esc(g)}</dd></div>`, d.vote_count ? `<div><dt>Rating</dt><dd>${(+d.vote_average).toFixed(1)} / 10 <span class="muted">(${(+d.vote_count).toLocaleString()} votes)</span></dd></div>` : ""].filter(Boolean).join("");
+      const tr = pickTrailer(d.videos?.results);
+      about.innerHTML = `${d.tagline ? `<p class="tagline">${esc(d.tagline)}</p>` : ""}<p class="overview">${esc(d.overview || "TMDB has no description for this title yet.")}</p>
+        ${tr ? `<div class="trailer" id="tv"><button class="play" type="button" aria-label="Play trailer: ${esc(tr.name)}"><img alt="" src="https://i.ytimg.com/vi/${esc(tr.key)}/hqdefault.jpg"><span>▶ Play ${esc(tr.type === "Trailer" ? "trailer" : tr.type.toLowerCase())}</span></button></div>
+        <a class="hint" href="https://www.youtube.com/watch?v=${esc(tr.key)}" target="_blank" rel="noopener">Watch on YouTube ↗</a>` : `<p class="hint">No trailer on TMDB for this one.</p>`}`;
+      about.querySelector(".play")?.addEventListener("click", () => {
+        about.querySelector("#tv").innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(tr.key)}?autoplay=1&rel=0&playsinline=1" title="${esc(tr.name)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
+      });
+    }).catch(e => { const a = el.querySelector("#about"); if (a) a.innerHTML = `<p class="status">${e.message === "badkey" ? "TMDB didn’t accept the key, so the description can’t load." : "Couldn’t load the description. Check your connection."}</p>`; });
     el.querySelector("#mvGo").onclick = async e => {
       const to = el.querySelector("#mv").value; if (to === lid) { close(); return; }
       e.target.disabled = true;
@@ -293,7 +335,7 @@ function openDetail(it, lid) {
         catch (err) { e.target.disabled = false; toast("Couldn’t remove it. Try again."); }
       };
     };
-  });
+  }, { wide: true, onClose: clearHash });
 }
 
 /* ---------- TMDB search ---------- */
