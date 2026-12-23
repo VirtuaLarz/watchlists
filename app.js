@@ -124,7 +124,7 @@ function posterEl(it, big) {
   el.innerHTML = `<span class="ph">${esc(it.n)}</span>${big ? "" : `<span class="kind">${{ t: "Show", b: "Book" }[it.t] || "Film"}</span>`}`;
   const src = it.t === "b" ? (it.cu || (it.c ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(it.c)}-${big ? "L" : "M"}.jpg` : "")) : (it.p ? IMG + (big ? "w342" : "w185") + it.p : "");
   if (src) {
-    const img = new Image(); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
+    const img = new Image(); img.alt = ""; img.loading = "lazy"; img.decoding = "async"; img.referrerPolicy = "no-referrer";
     img.src = src;
     img.onload = () => {
       // Some Open Library covers are a tiny "No image available" placeholder; drop it and look for a real one.
@@ -309,13 +309,27 @@ async function setBookCover(it, lid, patch) {
   Object.assign(it, patch); if (!patch.c) delete it.c; if (!patch.cu) delete it.cu;
   COVER_TRIED.add(keyOf(it));
 }
+// Turn whatever was pasted (Amazon or Barnes & Noble page, an ISBN, or an image link) into cover URLs to try, best first.
+function coverCandidates(raw) {
+  const u = raw.trim(), out = [];
+  const isbn13to10 = e => { if (!/^978\d{10}$/.test(e)) return ""; const b = e.slice(3, 12); let s = 0; for (let i = 0; i < 9; i++) s += (+b[i]) * (10 - i); const c = (11 - s % 11) % 11; return b + (c === 10 ? "X" : c); };
+  const addIsbn = n => { n = n.replace(/[^0-9X]/gi, "").toUpperCase(); const i10 = n.length === 13 ? isbn13to10(n) : n.length === 10 ? n : ""; if (i10) out.push(amazonCover(i10)); if (n.length === 10 || n.length === 13) out.push(`https://covers.openlibrary.org/b/isbn/${n}-L.jpg?default=false`); };
+  const am = u.match(/amazon\.[a-z.]+\/(?:.*\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
+  if (am) { out.push(amazonCover(am[1])); if (/^\d{9}[\dX]$/i.test(am[1])) addIsbn(am[1]); return { urls: out, kindle: /^B0/i.test(am[1]) }; }
+  const bn = u.match(/barnesandnoble\.com\/.*[?&]ean=(\d{13})/i) || u.match(/barnesandnoble\.com\/.*\/(\d{13})(?:[/?#]|$)/i);
+  if (bn) { addIsbn(bn[1]); return { urls: out, bn: true }; }
+  if (/^[\d\s-]{10,17}[\dX]$/i.test(u)) { addIsbn(u); return { urls: out, isbn: true }; }
+  if (/^https:\/\/\S+$/i.test(u)) out.push(u);
+  return { urls: out };
+}
 const amazonCover = id => `https://images-na.ssl-images-amazon.com/images/P/${encodeURIComponent(id.toUpperCase())}.01.L.jpg`;
 async function openCoverPicker(el, it, lid) {
   const box = el.querySelector("#cvp"); if (!box) return;
   if (box.dataset.open) { box.innerHTML = ""; delete box.dataset.open; return; }
   box.dataset.open = "1";
   box.innerHTML = `<div class="cvpick"><p class="status" id="cvS">Finding covers from every edition…</p><div class="cvgrid" id="cvG"></div>
-    <label class="f" for="cvU">Or paste an Amazon book page link, or any image link<div class="row"><input id="cvU" class="search" type="url" placeholder="https://www.amazon.com/dp/… or https://…jpg" autocomplete="off"><button class="btn" id="cvUgo" type="button">Use link</button></div></label></div>`;
+    <label class="f" for="cvU">Or paste an Amazon or Barnes &amp; Noble book link, an ISBN, or an image link<div class="row"><input id="cvU" class="search" type="text" placeholder="https://www.amazon.com/dp/… · barnesandnoble.com/… · 978…" autocomplete="off"><button class="btn" id="cvUgo" type="button">Use link</button></div></label>
+    <p class="hint" id="cvH">Tip: on any store page you can also right-click the cover → Copy image address and paste that.</p></div>`;
   const grid = box.querySelector("#cvG"), st = box.querySelector("#cvS");
   const pick = async (patch, btn) => {
     grid.querySelectorAll("button").forEach(b => b.disabled = true);
@@ -334,12 +348,16 @@ async function openCoverPicker(el, it, lid) {
     b.onclick = () => pick(patch, b); grid.appendChild(b);
   };
   box.querySelector("#cvUgo").onclick = async () => {
-    let u = box.querySelector("#cvU").value.trim();
-    if (!/^https:\/\/\S+$/i.test(u)) { toast("Paste a link that starts with https://"); return; }
-    // An Amazon product page link → that edition's cover image (works for books with a 10-character ISBN/ASIN).
-    const am = u.match(/amazon\.[a-z.]+\/(?:.*\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
-    if (am) u = amazonCover(am[1]);
-    if (!(await testCover(u))) { toast("That link didn’t load as a book cover image."); return; }
+    const cand = coverCandidates(box.querySelector("#cvU").value), h = box.querySelector("#cvH");
+    if (!cand.urls.length) { h.textContent = "Paste an Amazon or Barnes & Noble book page link, an ISBN, or an image link starting with https://"; h.classList.add("warn"); return; }
+    h.textContent = "Checking…"; h.classList.remove("warn");
+    let u = ""; for (const c of cand.urls) if (await testCover(c)) { u = c; break; }
+    if (!u) {
+      h.textContent = cand.kindle ? "That’s a Kindle page, and Amazon doesn’t share Kindle covers by link. Use the paperback or hardcover page instead, or right-click the cover → Copy image address and paste that."
+        : cand.bn ? "Couldn’t find a cover for that edition’s ISBN. On Barnes & Noble, right-click the cover → Copy image address and paste that instead."
+        : "That didn’t load as a book cover. Right-click the cover on the store page → Copy image address, and paste that here.";
+      h.classList.add("warn"); return;
+    }
     pick({ cu: u });
   };
   const seen = new Set();
@@ -356,7 +374,7 @@ async function openCoverPicker(el, it, lid) {
 
 /* ---------- book covers: replace placeholder covers with a real one from another edition, or Wikipedia ---------- */
 const badCover = img => img.naturalWidth < 80 || img.naturalWidth > img.naturalHeight * 1.05;
-const testCover = url => new Promise(res => { const i = new Image(); i.onload = () => res(!badCover(i)); i.onerror = () => res(false); i.src = url; });
+const testCover = url => new Promise(res => { const i = new Image(); i.referrerPolicy = "no-referrer"; i.onload = () => res(!badCover(i)); i.onerror = () => res(false); i.src = url; });
 const COVER_TRIED = new Set();
 async function fixBookCover(it) {
   const k = keyOf(it), lst = whereIs(it); if (COVER_TRIED.has(k) || !S.uid || !lst) return; COVER_TRIED.add(k);
@@ -403,7 +421,7 @@ async function bookInfo(it) {
     fetch(`https://openlibrary.org/works/${w}/ratings.json`).then(r => r.ok ? r.json() : {}).catch(() => ({}))
   ]) : [{}, {}];
   let desc = typeof work.description === "string" ? work.description : work.description?.value || "";
-  desc = desc.replace(/\r/g, "").replace(/\(\[source\]\[\d+\]\)|\[source\]\[\d+\]/g, "").split(/\n-{3,}\n/)[0].replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/^\[\d+\]:.*$/gm, "").trim();
+  desc = desc.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>\s*<p[^>]*>/gi, "\n\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/\r/g, "").replace(/\(\[source\]\[\d+\]\)|\[source\]\[\d+\]/g, "").split(/\n-{3,}\n/)[0].replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/^\[\d+\]:.*$/gm, "").trim();
   // Many Open Library works have no description; try Wikipedia, then Google Books.
   let src = "";
   if (!desc) { const w = await wikiBook(it).catch(() => null); if (w) { desc = w.desc; src = "Wikipedia"; } }
@@ -516,21 +534,22 @@ function openAddBook() {
         <div class="manualin">
           <label class="f" for="mT">Title<input id="mT" type="text" autocomplete="off"></label>
           <div class="two"><label class="f" for="mA">Author<input id="mA" type="text" autocomplete="off"></label><label class="f" for="mY">Year first published<input id="mY" type="text" inputmode="numeric" maxlength="4" autocomplete="off"></label></div>
-          <label class="f" for="mC">Cover: Amazon book page link or image link (optional)<input id="mC" type="url" placeholder="https://www.amazon.com/dp/…" autocomplete="off"></label>
+          <label class="f" for="mC">Cover (optional): Amazon or Barnes &amp; Noble link, ISBN, or image link<input id="mC" type="text" placeholder="https://www.amazon.com/dp/… or 978…" autocomplete="off"></label>
           <div class="row"><button class="btn primary" id="mGo" type="button">Add book</button><span class="status" id="mS"></span></div>
         </div></details>
       <div class="row"><button class="btn ghost" id="aX" type="button">Done</button></div>`;
     el.querySelector("#aX").onclick = close;
     el.querySelector("#mGo").onclick = async e => {
       const t = el.querySelector("#mT").value.trim(), a = el.querySelector("#mA").value.trim(), y = el.querySelector("#mY").value.trim();
-      let c = el.querySelector("#mC").value.trim(); const ms = el.querySelector("#mS");
+      const cRaw = el.querySelector("#mC").value.trim(); const ms = el.querySelector("#mS");
       if (!t) { ms.textContent = "Add a title."; return; }
       if (y && !/^\d{4}$/.test(y)) { ms.textContent = "Year should be 4 digits."; return; }
-      const am = c.match(/amazon\.[a-z.]+\/(?:.*\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})/i); if (am) c = amazonCover(am[1]);
-      if (c && !/^https:\/\/\S+$/i.test(c)) { ms.textContent = "The cover link should start with https://"; return; }
+      const cand = cRaw ? coverCandidates(cRaw) : { urls: [] };
+      if (cRaw && !cand.urls.length) { ms.textContent = "For the cover, paste a store page link, an ISBN, or an image link starting with https://"; return; }
+      const c = cRaw;
       const lid = el.querySelector("#aL").value; if (!lid) { ms.textContent = "Start a book list first."; return; }
       const it = { i: `M-${Date.now().toString(36)}`, t: "b", n: t, a, y: y ? +y : "", d: y || "" };
-      if (c) { ms.textContent = "Checking the cover…"; if (await testCover(c)) it.cu = c; }
+      if (c) { ms.textContent = "Checking the cover…"; for (const u of cand.urls) if (await testCover(u)) { it.cu = u; break; } }
       e.target.disabled = true;
       try { await saveList(lid, insertByDate(itemsOf(lid), it)); toast(`Added ${t} to ${S.lists[lid].name}`); ["#mT", "#mA", "#mY", "#mC"].forEach(s => el.querySelector(s).value = ""); ms.textContent = it.cu || !c ? "Added." : "Added, but that cover link didn’t load as an image."; }
       catch (err) { ms.textContent = "Couldn’t add it. Try again."; }
