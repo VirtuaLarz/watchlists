@@ -122,12 +122,16 @@ function posterEl(it, big) {
   const el = document.createElement("div"); el.className = "poster";
   if (it.t === "b") el.classList.add("book");
   el.innerHTML = `<span class="ph">${esc(it.n)}</span>${big ? "" : `<span class="kind">${{ t: "Show", b: "Book" }[it.t] || "Film"}</span>`}`;
-  const src = it.t === "b" ? (it.c ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(it.c)}-${big ? "L" : "M"}.jpg` : "") : (it.p ? IMG + (big ? "w342" : "w185") + it.p : "");
+  const src = it.t === "b" ? (it.cu || (it.c ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(it.c)}-${big ? "L" : "M"}.jpg` : "")) : (it.p ? IMG + (big ? "w342" : "w185") + it.p : "");
   if (src) {
     const img = new Image(); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
     img.src = src;
-    img.onload = () => el.querySelector(".ph")?.remove();
-    img.onerror = () => img.remove();
+    img.onload = () => {
+      // Some Open Library covers are a tiny "No image available" placeholder; drop it and look for a real one.
+      if (it.t === "b" && badCover(img)) { img.remove(); fixBookCover(it); return; }
+      el.querySelector(".ph")?.remove();
+    };
+    img.onerror = () => { img.remove(); if (it.t === "b") fixBookCover(it); };
     el.prepend(img);
   }
   return el;
@@ -297,6 +301,45 @@ function pickTrailer(vids) {
   const rank = v => ({ Trailer: 0, Teaser: 1, Clip: 3, Featurette: 4 }[v.type] ?? 5) + (v.official ? 0 : 0.5) + (v.iso_639_1 === "en" ? 0 : 0.2);
   return (vids || []).filter(v => v.site === "YouTube" && v.key).sort((a, b) => rank(a) - rank(b))[0] || null;
 }
+/* ---------- book covers: replace placeholder covers with a real one from another edition, or Wikipedia ---------- */
+const badCover = img => img.naturalWidth < 80 || img.naturalWidth > img.naturalHeight * 1.05;
+const testCover = url => new Promise(res => { const i = new Image(); i.onload = () => res(!badCover(i)); i.onerror = () => res(false); i.src = url; });
+const COVER_TRIED = new Set();
+async function fixBookCover(it) {
+  const k = keyOf(it), lst = whereIs(it); if (COVER_TRIED.has(k) || !S.uid || !lst) return; COVER_TRIED.add(k);
+  let found = null;
+  try {
+    const ed = await fetch(`https://openlibrary.org/works/${encodeURIComponent(it.i)}/editions.json?limit=50`).then(r => r.ok ? r.json() : { entries: [] });
+    const ids = [...new Set((ed.entries || []).flatMap(e => e.covers || []).filter(c => c > 0 && c !== it.c))];
+    for (const c of ids.slice(0, 12)) if (await testCover(`https://covers.openlibrary.org/b/id/${c}-M.jpg`)) { found = { c }; break; }
+  } catch (e) {}
+  if (!found) { const w = await wikiBook(it).catch(() => null); if (w?.cover && await testCover(w.cover)) found = { cu: w.cover }; }
+  if (!found) return;
+  const items = itemsOf(lst.id), i = items.findIndex(x => keyOf(x) === k); if (i < 0) return;
+  const next = { ...items[i], ...found }; if (found.c) delete next.cu;
+  const copy = items.slice(); copy[i] = next;
+  try { await saveList(lst.id, copy); } catch (e) {}
+}
+// Wikipedia article for a book: used for descriptions Open Library lacks, and as a last-resort cover.
+const WIKI = new Map();
+async function wikiBook(it) {
+  const k = keyOf(it); if (WIKI.has(k)) return WIKI.get(k);
+  const p = (async () => {
+    const last = (it.a || "").split(" ").pop();
+    const u = `https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=5&format=json&origin=*&srsearch=${encodeURIComponent(`${it.n} ${last}`.trim())}`;
+    const hits = ((await (await fetch(u)).json()).query?.search || []).map(x => x.title);
+    const norm = t => t.toLowerCase().replace(/\s*\(.*\)\s*$/, "").replace(/[^a-z0-9]+/g, " ").trim();
+    const want = norm(it.n);
+    for (const t of hits.filter(t => norm(t) === want).slice(0, 3)) {
+      const sm = await (await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(t)}`)).json();
+      if (sm.type !== "standard" || !sm.extract) continue;
+      if (last && !sm.extract.toLowerCase().includes(last.toLowerCase())) continue;
+      return { desc: sm.extract, cover: sm.thumbnail?.source || "", url: sm.content_urls?.desktop?.page || "" };
+    }
+    return null;
+  })();
+  WIKI.set(k, p); return p;
+}
 async function bookInfo(it) {
   const k = keyOf(it); if (INFO.has(k)) return INFO.get(k);
   const w = encodeURIComponent(it.i);
@@ -306,16 +349,18 @@ async function bookInfo(it) {
   ]);
   let desc = typeof work.description === "string" ? work.description : work.description?.value || "";
   desc = desc.replace(/\r/g, "").replace(/\(\[source\]\[\d+\]\)|\[source\]\[\d+\]/g, "").split(/\n-{3,}\n/)[0].replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/^\[\d+\]:.*$/gm, "").trim();
-  // Many Open Library works have no description; fall back to Google Books (no key needed for light use).
+  // Many Open Library works have no description; try Wikipedia, then Google Books.
+  let src = "";
+  if (!desc) { const w = await wikiBook(it).catch(() => null); if (w) { desc = w.desc; src = "Wikipedia"; } }
   if (!desc) try {
     const g = new URL("https://www.googleapis.com/books/v1/volumes");
     g.searchParams.set("q", `intitle:${it.n}${it.a ? ` inauthor:${it.a.split(" ").pop()}` : ""}`); g.searchParams.set("maxResults", "5");
     g.searchParams.set("fields", "items(volumeInfo(title,description))");
     const gi = ((await (await fetch(g)).json()).items || []).map(x => x.volumeInfo).filter(v => v.description);
     const best = gi.find(v => v.title?.toLowerCase() === it.n.toLowerCase()) || gi[0];
-    if (best) { desc = best.description.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim(); var src = "Google Books"; }
+    if (best) { desc = best.description.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim(); src = "Google Books"; }
   } catch (e) {}
-  const d = { src: desc ? (typeof src === "string" ? src : "Open Library") : "", desc, subjects: (work.subjects || []).filter(x => x.length < 40 && !/^(nyt:|accessible|protected|in library|large type|open library|reading level)/i.test(x)).slice(0, 8), rating: +rat.summary?.average || 0, count: +rat.summary?.count || 0 };
+  const d = { src: desc ? (src || "Open Library") : "", desc, subjects: (work.subjects || []).filter(x => x.length < 40 && !/^(nyt:|accessible|protected|in library|large type|open library|reading level)/i.test(x)).slice(0, 8), rating: +rat.summary?.average || 0, count: +rat.summary?.count || 0 };
   INFO.set(k, d); return d;
 }
 // Book subjects → the same genre names the film side uses, so the genre filter works for books too.
