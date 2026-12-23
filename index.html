@@ -15,7 +15,7 @@
 <header class="top">
   <div class="wrap">
     <div class="bar">
-      <h1>Watch Lists<small id="sub">Loading…</small></h1>
+      <h1><span class="modes" id="modeSeg" role="group" aria-label="Switch between watch lists and book lists"><button type="button" data-mode="watch" aria-pressed="true">Watch Lists</button><button type="button" data-mode="books" aria-pressed="false">Book Lists</button></span><small id="sub">Loading…</small></h1>
       <button class="btn ghost" id="manageBtn" type="button" hidden>Lists</button>
       <button class="btn ghost" id="settingsBtn" type="button" hidden aria-label="Settings">⚙︎</button>
       <button class="btn primary" id="addBtn" type="button" hidden>+ Add</button>
@@ -35,7 +35,7 @@
   <section id="appView" hidden>
     <div class="tools">
       <input class="search" id="q" type="search" placeholder="Search all lists" aria-label="Search titles" autocomplete="off">
-      <div class="seg" role="group" aria-label="Show">
+      <div class="seg" role="group" aria-label="Show" id="kindSeg">
         <button type="button" id="fAll" aria-pressed="true">All</button>
         <button type="button" id="fMovie" aria-pressed="false">Movies</button>
         <button type="button" id="fTv" aria-pressed="false">Shows</button>
@@ -58,7 +58,7 @@
     <div id="grid" class="grid" aria-live="polite"></div>
     <div class="more" id="moreWrap" hidden><button class="btn" id="moreBtn" type="button">Show more</button></div>
   </section>
-  <p class="credit">Titles, dates and posters from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+  <p class="credit">Titles, dates and posters from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB. Book data and covers from Open Library.</p>
 </main>
 <div id="sheetHost"></div>
 <input type="file" id="importFile" accept="application/json,.json" hidden>

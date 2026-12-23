@@ -1,4 +1,4 @@
-// Watch Lists — standalone app. Google sign-in and sync via Firebase; titles and posters from TMDB.
+// Watch Lists + Book Lists — standalone app. Google sign-in and sync via Firebase; films/shows from TMDB, books from Open Library.
 import { firebaseConfig } from "./config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -6,7 +6,7 @@ import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager
 
 const $ = s => document.querySelector(s);
 const CHUNK = 700, PAGE = 150, IMG = "https://image.tmdb.org/t/p/";
-const S = { uid: null, lists: {}, chunks: {}, cur: null, q: "", kind: "all", scope: "list", shown: PAGE, tmdbKey: "", shared: [], genre: "", sort: "list", gmap: {}, loaded: { lists: false, chunks: false }, unsub: [] };
+const S = { mode: "watch", uid: null, lists: {}, chunks: {}, cur: null, q: "", kind: "all", scope: "list", shown: PAGE, tmdbKey: "", shared: [], genre: "", sort: "list", gmap: {}, loaded: { lists: false, chunks: false }, unsub: [] };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const todayISO = new Date().toISOString().slice(0, 10);
@@ -34,7 +34,8 @@ fetch("genres.txt").then(r => r.text()).then(txt => {
   S.gmap = map; fillGenres(labels); render();
 }).catch(() => fillGenres([]));
 function fillGenres(labels) {
-  const all = new Set(labels); for (const [it] of allItems()) (it.g || []).forEach(g => all.add(g));
+  if (labels) S.glabels = labels;
+  const all = new Set(S.mode === "books" ? [] : (S.glabels || [])); for (const [it] of allItems()) (it.g || []).forEach(g => all.add(g));
   const sel = $("#genre"), cur = S.genre;
   sel.innerHTML = `<option value="">All genres</option>` + [...all].sort().map(g => `<option${g === cur ? " selected" : ""}>${esc(g)}</option>`).join("");
 }
@@ -90,10 +91,13 @@ onAuthStateChanged(auth, user => {
 });
 
 /* ---------- data ---------- */
-function listOrder() { return Object.entries(S.lists).sort((a, b) => (a[1].pos ?? 0) - (b[1].pos ?? 0)).map(([id, l]) => ({ id, ...l })); }
+// Every list belongs to one side: book lists have type "books"; everything else is a watch list.
+const isBookList = l => l.type === "books";
+function allListOrder() { return Object.entries(S.lists).sort((a, b) => (a[1].pos ?? 0) - (b[1].pos ?? 0)).map(([id, l]) => ({ id, ...l })); }
+function listOrder() { return allListOrder().filter(l => isBookList(l) === (S.mode === "books")); }
 function itemsOf(lid) { return Object.values(S.chunks).filter(c => c.list === lid).sort((a, b) => a.k - b.k).flatMap(c => c.items || []); }
 function allItems() { const out = []; for (const l of listOrder()) for (const it of itemsOf(l.id)) out.push([it, l]); return out; }
-function whereIs(it) { for (const l of listOrder()) if (itemsOf(l.id).some(x => keyOf(x) === keyOf(it))) return l; return null; }
+function whereIs(it) { for (const l of allListOrder()) if (itemsOf(l.id).some(x => keyOf(x) === keyOf(it))) return l; return null; }
 
 async function saveList(lid, items) {
   const old = Object.entries(S.chunks).filter(([, c]) => c.list === lid);
@@ -116,10 +120,12 @@ const slug = n => n.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, 
 /* ---------- posters ---------- */
 function posterEl(it, big) {
   const el = document.createElement("div"); el.className = "poster";
-  el.innerHTML = `<span class="ph">${esc(it.n)}</span>${big ? "" : `<span class="kind">${it.t === "t" ? "Show" : "Film"}</span>`}`;
-  if (it.p) {
+  if (it.t === "b") el.classList.add("book");
+  el.innerHTML = `<span class="ph">${esc(it.n)}</span>${big ? "" : `<span class="kind">${{ t: "Show", b: "Book" }[it.t] || "Film"}</span>`}`;
+  const src = it.t === "b" ? (it.c ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(it.c)}-${big ? "L" : "M"}.jpg` : "") : (it.p ? IMG + (big ? "w342" : "w185") + it.p : "");
+  if (src) {
     const img = new Image(); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
-    img.src = IMG + (big ? "w342" : "w185") + it.p;
+    img.src = src;
     img.onload = () => el.querySelector(".ph")?.remove();
     img.onerror = () => img.remove();
     el.prepend(img);
@@ -146,7 +152,8 @@ function renderHome() {
     const pick = its.length <= 3 ? its : [its[0], its[Math.floor(its.length / 2)], its[its.length - 1]];
     for (let k = 0; k < 3; k++) { if (pick[k]) m.appendChild(posterEl(pick[k], true)); else { const e = document.createElement("div"); e.className = "poster"; m.appendChild(e); } }
     b.appendChild(m);
-    b.insertAdjacentHTML("beforeend", `<span class="ln">${esc(l.name)}</span><span class="ls"><span>${its.length.toLocaleString()} titles</span><span>${yrs.length ? `${Math.min(...yrs)}–${Math.max(...yrs)}` : "empty"}</span></span><span class="ls"><span>${films} films · ${its.length - films} shows</span></span>`);
+    const sub = isBookList(l) ? `${new Set(its.map(i => i.a).filter(Boolean)).size} authors` : `${films} films · ${its.length - films} shows`;
+    b.insertAdjacentHTML("beforeend", `<span class="ln">${esc(l.name)}</span><span class="ls"><span>${its.length.toLocaleString()} ${isBookList(l) ? "books" : "titles"}</span><span>${yrs.length ? `${Math.min(...yrs)}–${Math.max(...yrs)}` : "empty"}</span></span><span class="ls"><span>${sub}</span></span>`);
     b.onclick = () => openList(l.id);
     home.appendChild(b);
   }
@@ -155,7 +162,7 @@ function filtered() {
   const q = S.q.trim().toLowerCase();
   let rows = everyScope() ? allItems() : itemsOf(S.cur).map(it => [it, { id: S.cur, ...S.lists[S.cur] }]);
   if (S.kind !== "all") rows = rows.filter(([it]) => it.t === (S.kind === "movie" ? "m" : "t"));
-  if (q) rows = rows.filter(([it]) => it.n.toLowerCase().includes(q) || String(it.y).includes(q));
+  if (q) rows = rows.filter(([it]) => it.n.toLowerCase().includes(q) || String(it.y).includes(q) || (it.a || "").toLowerCase().includes(q));
   if (S.genre) rows = rows.filter(([it]) => genreOf(it).includes(S.genre));
   const d = it => it.d || `${it.y || 9999}`;
   if (S.sort === "old") rows = rows.slice().sort((a, b) => d(a[0]).localeCompare(d(b[0])));
@@ -168,6 +175,11 @@ function renderFirstRun() {
   const ready = S.loaded.lists && S.loaded.chunks;
   box.hidden = !(ready && !listOrder().length);
   if (box.hidden) return;
+  if (S.mode === "books") {
+    box.innerHTML = `<div class="notice"><p><b>No book lists yet.</b> Start one, then use <b>+ Add</b> to search Open Library for books.</p><button class="btn primary" id="frBook" type="button">Start a “To Read” list</button></div>`;
+    $("#frBook").onclick = async e => { e.target.disabled = true; try { await newList("To Read"); } catch (err) { e.target.disabled = false; toast("Couldn’t make the list. Try again."); } };
+    return;
+  }
   box.innerHTML = `<div class="notice"><p><b>Your account has no lists yet.</b> Load your saved lists from the file <b>watchlists-import.json</b>, or start from scratch with “Lists → Add list”.</p><button class="btn primary" id="frImport" type="button">Load my lists from file</button></div>`;
   $("#frImport").onclick = () => $("#importFile").click();
 }
@@ -176,25 +188,26 @@ function render() {
   const lists = listOrder();
   if (S.cur && !S.lists[S.cur]) S.cur = null;
   renderTabs(); renderFirstRun();
-  const total = lists.reduce((a, l) => a + itemsOf(l.id).length, 0);
-  $("#sub").textContent = lists.length ? `${lists.length} lists · ${total.toLocaleString()} titles` : (S.loaded.lists ? "No lists yet" : "Loading your lists…");
+  const total = lists.reduce((a, l) => a + itemsOf(l.id).length, 0), books = S.mode === "books";
+  $("#sub").textContent = lists.length ? `${lists.length} list${lists.length > 1 ? "s" : ""} · ${total.toLocaleString()} ${books ? "books" : "titles"}` : (S.loaded.lists ? (books ? "No book lists yet" : "No lists yet") : "Loading your lists…");
+  $("#kindSeg").hidden = books;
   $("#scopeSeg").hidden = !S.cur;
-  $("#q").placeholder = S.cur ? "Search this list" : "Search all lists";
+  $("#q").placeholder = books ? (S.cur ? "Search this list by title or author" : "Search all book lists") : (S.cur ? "Search this list" : "Search all lists");
   const grid = $("#grid"); grid.innerHTML = "";
   const homeView = !S.cur && !S.q.trim() && !S.genre;
   $("#home").hidden = !homeView;
   if (homeView) { renderHome(); $("#meta").innerHTML = lists.length ? `<span>All lists</span><span>Tap a list to open it</span>` : ""; $("#moreWrap").hidden = true; return; }
-  const rows = filtered(), films = rows.filter(([i]) => i.t === "m").length;
+  const rows = filtered(), films = rows.filter(([i]) => i.t === "m").length, counts = books ? `<span>${new Set(rows.map(([i]) => i.a).filter(Boolean)).size} authors</span>` : `<span>${films} films · ${rows.length - films} shows</span>`;
   const name = everyScope() ? "Every list" : esc(S.lists[S.cur].name);
-  $("#meta").innerHTML = `<span>${name}</span><span>${rows.length.toLocaleString()} shown</span><span>${films} films · ${rows.length - films} shows</span><span>${{ list: everyScope() ? "Grouped by list" : "List order (release date)", old: "Oldest first", new: "Newest first", az: "Title A–Z" }[S.sort]}</span>${S.genre ? `<span>${esc(S.genre)}</span>` : ""}<button class="btn ghost small" id="selBtn" type="button">${S.sel ? "Done selecting" : "Select"}</button>`;
+  $("#meta").innerHTML = `<span>${name}</span><span>${rows.length.toLocaleString()} shown</span>${counts}<span>${{ list: everyScope() ? "Grouped by list" : (books ? "List order (first published)" : "List order (release date)"), old: "Oldest first", new: "Newest first", az: "Title A–Z" }[S.sort]}</span>${S.genre ? `<span>${esc(S.genre)}</span>` : ""}<button class="btn ghost small" id="selBtn" type="button">${S.sel ? "Done selecting" : "Select"}</button>`;
   $("#selBtn").onclick = () => { S.sel = S.sel ? null : new Map(); render(); renderSelBar(); };
-  if (!rows.length) grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>${S.q ? "No matches" : "This list is empty"}</h2><p>${S.q ? "Try another spelling, or use + Add to find it on TMDB." : "Use + Add to find a title, or move one here from another list."}</p></div>`;
+  if (!rows.length) grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>${S.q ? "No matches" : "This list is empty"}</h2><p>${S.q ? `Try another spelling, or use + Add to find it on ${books ? "Open Library" : "TMDB"}.` : "Use + Add to find a title, or move one here from another list."}</p></div>`;
   const frag = document.createDocumentFragment();
   for (const [it, lst] of rows.slice(0, S.shown)) {
     const b = document.createElement("a"); b.className = "card"; b.href = titleHash(it);
     b.appendChild(posterEl(it));
     const upcoming = it.d && it.d > todayISO;
-    b.insertAdjacentHTML("beforeend", `<span class="t">${esc(it.n)}</span><span class="y">${upcoming ? `<em>Coming ${esc(fmtDate(it.d))}</em>` : esc(it.y || "")}${everyScope() ? ` · ${esc(lst.name)}` : ""}</span>`);
+    b.insertAdjacentHTML("beforeend", `<span class="t">${esc(it.n)}</span><span class="y">${it.a ? `${esc(it.a)} · ` : ""}${upcoming ? `<em>Coming ${esc(fmtDate(it.d))}</em>` : esc(it.y || "")}${everyScope() ? ` · ${esc(lst.name)}` : ""}</span>`);
     const sk = `${keyOf(it)}@${lst.id}`;
     if (S.sel) { b.classList.add("selecting"); if (S.sel.has(sk)) b.classList.add("sel"); b.setAttribute("aria-pressed", String(S.sel.has(sk))); }
     b.onclick = e => {
@@ -265,11 +278,12 @@ const listOptions = sel => listOrder().map(l => `<option value="${esc(l.id)}"${l
 const titleHash = it => `#/title/${it.t}/${encodeURIComponent(it.i)}`;
 function clearHash() { if (location.hash.startsWith("#/title/")) history.replaceState(null, "", location.pathname + location.search); }
 function routeFromHash() {
-  const m = location.hash.match(/^#\/title\/([mt])\/(.+)$/); if (!m) return;
+  const m = location.hash.match(/^#\/title\/([mtb])\/(.+)$/); if (!m) return;
   if (!(S.loaded.lists && S.loaded.chunks)) { S.pendingRoute = true; return; }
   S.pendingRoute = false;
-  const k = `${m[1]}:${decodeURIComponent(m[2])}`, hit = allItems().find(([it]) => keyOf(it) === k);
-  if (hit) openDetail(hit[0], hit[1].id); else { clearHash(); toast("That title isn’t in your lists."); }
+  const k = `${m[1]}:${decodeURIComponent(m[2])}`;
+  let hit = null; for (const l of allListOrder()) { const it = itemsOf(l.id).find(x => keyOf(x) === k); if (it) { hit = [it, l]; break; } }
+  if (hit) { if (isBookList(hit[1]) !== (S.mode === "books")) setMode(isBookList(hit[1]) ? "books" : "watch"); openDetail(hit[0], hit[1].id); } else { clearHash(); toast("That title isn’t in your lists."); }
 }
 window.addEventListener("hashchange", routeFromHash);
 
@@ -283,28 +297,64 @@ function pickTrailer(vids) {
   const rank = v => ({ Trailer: 0, Teaser: 1, Clip: 3, Featurette: 4 }[v.type] ?? 5) + (v.official ? 0 : 0.5) + (v.iso_639_1 === "en" ? 0 : 0.2);
   return (vids || []).filter(v => v.site === "YouTube" && v.key).sort((a, b) => rank(a) - rank(b))[0] || null;
 }
+async function bookInfo(it) {
+  const k = keyOf(it); if (INFO.has(k)) return INFO.get(k);
+  const w = encodeURIComponent(it.i);
+  const [work, rat] = await Promise.all([
+    fetch(`https://openlibrary.org/works/${w}.json`).then(r => { if (!r.ok) throw new Error("http"); return r.json(); }),
+    fetch(`https://openlibrary.org/works/${w}/ratings.json`).then(r => r.ok ? r.json() : {}).catch(() => ({}))
+  ]);
+  let desc = typeof work.description === "string" ? work.description : work.description?.value || "";
+  desc = desc.replace(/\r/g, "").replace(/\(\[source\]\[\d+\]\)|\[source\]\[\d+\]/g, "").split(/\n-{3,}\n/)[0].replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/^\[\d+\]:.*$/gm, "").trim();
+  // Many Open Library works have no description; fall back to Google Books (no key needed for light use).
+  if (!desc) try {
+    const g = new URL("https://www.googleapis.com/books/v1/volumes");
+    g.searchParams.set("q", `intitle:${it.n}${it.a ? ` inauthor:${it.a.split(" ").pop()}` : ""}`); g.searchParams.set("maxResults", "5");
+    g.searchParams.set("fields", "items(volumeInfo(title,description))");
+    const gi = ((await (await fetch(g)).json()).items || []).map(x => x.volumeInfo).filter(v => v.description);
+    const best = gi.find(v => v.title?.toLowerCase() === it.n.toLowerCase()) || gi[0];
+    if (best) { desc = best.description.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim(); var src = "Google Books"; }
+  } catch (e) {}
+  const d = { src: desc ? (typeof src === "string" ? src : "Open Library") : "", desc, subjects: (work.subjects || []).filter(x => x.length < 40 && !/^(nyt:|accessible|protected|in library|large type|open library|reading level)/i.test(x)).slice(0, 8), rating: +rat.summary?.average || 0, count: +rat.summary?.count || 0 };
+  INFO.set(k, d); return d;
+}
+// Book subjects → the same genre names the film side uses, so the genre filter works for books too.
+const BOOK_GENRES = [["Fantasy", /fantasy|dragons|magic|wizards/i], ["Sci-Fi", /science fiction|sci-fi|space|dystop|robots/i], ["Horror", /horror|ghost|vampire|zombie|supernatural/i],
+  ["Mystery", /mystery|detective/i], ["Thriller", /thriller|suspense|espionage/i], ["Crime", /crime/i], ["Romance", /romance|love stories/i], ["History", /^history|historical/i],
+  ["Biography", /biograph|memoir|autobiograph/i], ["Comics", /comic|graphic novel|manga/i], ["Kids", /juvenile|children/i], ["Young Adult", /young adult|teen/i], ["Comedy", /humor|humour|comedy/i],
+  ["War", /\bwar\b|military/i], ["Western", /western/i], ["Adventure", /adventure|quests/i], ["Nonfiction", /nonfiction|non-fiction|self-help|science$|psychology|business/i], ["Classics", /classics/i]];
+const bookGenres = subj => BOOK_GENRES.filter(([, re]) => (subj || []).some(x => re.test(x))).map(([g]) => g);
 const fmtRuntime = m => m ? (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} m` : `${m} m`) : "";
 
 function openDetail(it, lid) {
   if (location.hash !== titleHash(it)) history.replaceState(null, "", titleHash(it));
   openSheet((el, close) => {
+    const book = it.t === "b";
     const tmdb = `https://www.themoviedb.org/${it.t === "t" ? "tv" : "movie"}/${encodeURIComponent(it.i)}`;
+    const ol = `https://openlibrary.org/works/${encodeURIComponent(it.i)}`, gr = `https://www.goodreads.com/search?q=${encodeURIComponent(`${it.n} ${it.a || ""}`.trim())}`;
     el.innerHTML = `<div class="detail"><div id="dp"></div><div class="facts">
       <h2>${esc(it.n)}</h2>
       <dl class="facts" style="margin:0">
-        <div><dt>${it.t === "t" ? "First aired" : "Released"}</dt><dd>${esc(fmtDate(it.d))}</dd></div>
-        <div><dt>Type</dt><dd>${it.t === "t" ? "TV show" : "Movie"}</dd></div>
+        ${book ? `<div><dt>Author</dt><dd>${esc(it.a || "Unknown")}</dd></div>
+        <div><dt>First published</dt><dd>${esc(it.y || "—")}</dd></div>
+        ${it.pg ? `<div><dt>Pages</dt><dd>${esc(it.pg)}</dd></div>` : ""}` : `<div><dt>${it.t === "t" ? "First aired" : "Released"}</dt><dd>${esc(fmtDate(it.d))}</dd></div>
+        <div><dt>Type</dt><dd>${it.t === "t" ? "TV show" : "Movie"}</dd></div>`}
         <div><dt>List</dt><dd>${esc(S.lists[lid]?.name)}</dd></div>
         <div id="xf" style="display:contents"></div>
       </dl></div></div>
-      <div id="about"><p class="status">${activeKey() ? "Loading description…" : "Add a TMDB key in Settings to see the description and trailer."}</p></div>
-      <div class="row"><a class="btn" href="${tmdb}" target="_blank" rel="noopener">Open on TMDB ↗</a></div>
+      <div id="about"><p class="status">${book || activeKey() ? "Loading description…" : "Add a TMDB key in Settings to see the description and trailer."}</p></div>
+      <div class="row">${book ? `<a class="btn" href="${ol}" target="_blank" rel="noopener">Open Library ↗</a><a class="btn" href="${gr}" target="_blank" rel="noopener">Find on Goodreads ↗</a>` : `<a class="btn" href="${tmdb}" target="_blank" rel="noopener">Open on TMDB ↗</a>`}</div>
       <label class="f" for="mv">Move to list<select id="mv">${listOptions(lid)}</select></label>
       <div class="row"><button class="btn primary" id="mvGo" type="button">Move</button><button class="btn danger" id="rm" type="button">Remove</button><button class="btn ghost" id="cl" type="button">Close</button></div>
       <div id="cf"></div>`;
     el.querySelector("#dp").appendChild(posterEl(it, true));
     el.querySelector("#cl").onclick = close;
-    if (activeKey()) titleInfo(it).then(d => {
+    if (book) bookInfo(it).then(d => {
+      const about = el.querySelector("#about"); if (!about) return;
+      el.querySelector("#xf").innerHTML = [d.subjects.length && `<div><dt>Subjects</dt><dd>${esc(d.subjects.join(", "))}</dd></div>`, d.rating && `<div><dt>Rating</dt><dd>${d.rating.toFixed(1)} / 5 <span class="muted">(${d.count.toLocaleString()} Open Library ratings)</span></dd></div>`].filter(Boolean).join("");
+      about.innerHTML = d.desc ? d.desc.split(/\n{2,}/).map(p => `<p class="overview">${esc(p)}</p>`).join("") + `<p class="hint">Description from ${esc(d.src)}.</p>` : `<p class="overview">No description found for this book yet.</p>`;
+    }).catch(() => { const a = el.querySelector("#about"); if (a) a.innerHTML = `<p class="status">Couldn’t load the description. Check your connection.</p>`; });
+    else if (activeKey()) titleInfo(it).then(d => {
       const about = el.querySelector("#about"); if (!about) return;
       const g = (d.genres || []).map(x => x.name).join(", ");
       const len = it.t === "t" ? [d.number_of_seasons && `${d.number_of_seasons} season${d.number_of_seasons > 1 ? "s" : ""}`, d.number_of_episodes && `${d.number_of_episodes} episodes`].filter(Boolean).join(" · ") : fmtRuntime(d.runtime);
@@ -352,7 +402,52 @@ async function tmdb(path, params = {}, keyOverride) {
   if (!r.ok) throw new Error("http");
   return r.json();
 }
+function openAddBook() {
+  if (!listOrder().length) { toast("Start a book list first."); return; }
+  openSheet((el, close) => {
+    el.innerHTML = `<h2>Add a book</h2>
+      <div class="row"><input class="search" id="aQ" type="search" placeholder="Title or author, e.g. Dune Herbert" autocomplete="off" aria-label="Search Open Library"><button class="btn primary" id="aGo" type="button">Search</button></div>
+      <label class="f" for="aL">Add to list<select id="aL">${listOptions(S.cur || listOrder()[0]?.id)}</select></label>
+      <p class="status" id="aS">Searches Open Library. Tap a book to add it in first-published order.</p>
+      <div class="results" id="aR"></div>
+      <div class="row"><button class="btn ghost" id="aX" type="button">Done</button></div>`;
+    el.querySelector("#aX").onclick = close;
+    const run = async () => {
+      const q = el.querySelector("#aQ").value.trim(); if (!q) return;
+      const st = el.querySelector("#aS"), box = el.querySelector("#aR");
+      st.textContent = "Searching…"; box.innerHTML = "";
+      try {
+        const u = new URL("https://openlibrary.org/search.json");
+        u.searchParams.set("q", q); u.searchParams.set("limit", "25");
+        u.searchParams.set("fields", "key,title,author_name,first_publish_year,cover_i,number_of_pages_median,subject,edition_count");
+        const r = await fetch(u); if (!r.ok) throw new Error("http");
+        const res = ((await r.json()).docs || []).filter(d => d.key && d.title);
+        st.textContent = res.length ? `${res.length} results` : "No matches on Open Library. Try fewer words, or the author’s last name.";
+        for (const d of res) {
+          const it = { i: d.key.replace("/works/", ""), t: "b", n: d.title, a: (d.author_name || [])[0] || "", y: d.first_publish_year || "", d: d.first_publish_year ? String(d.first_publish_year) : "" };
+          if (d.cover_i) it.c = d.cover_i; if (d.number_of_pages_median) it.pg = d.number_of_pages_median;
+          const g = bookGenres(d.subject); if (g.length) it.g = g;
+          const where = whereIs(it);
+          const b = document.createElement("button"); b.type = "button"; b.className = "res" + (where ? " in" : "");
+          b.appendChild(posterEl(it, true));
+          b.insertAdjacentHTML("beforeend", `<span><b>${esc(it.n)}</b><small>${esc(it.a || "Unknown author")} · ${esc(it.y || "—")}${where ? ` · already in ${esc(where.name)}` : ""}</small><span class="ov">${d.edition_count ? `${d.edition_count} edition${d.edition_count > 1 ? "s" : ""}` : ""}${g.length ? ` · ${esc(g.join(", "))}` : ""}</span></span><span class="btn">${where ? "Added" : "Add"}</span>`);
+          b.onclick = async () => {
+            if (whereIs(it)) { toast(`Already in ${whereIs(it).name}`); return; }
+            const lid = el.querySelector("#aL").value; if (!lid) { toast("Start a book list first."); return; }
+            b.disabled = true;
+            try { await saveList(lid, insertByDate(itemsOf(lid), it)); b.classList.add("in"); b.querySelector(".btn").textContent = "Added"; toast(`Added to ${S.lists[lid].name}`); fillGenres(); }
+            catch (e) { b.disabled = false; toast("Couldn’t add it. Try again."); }
+          };
+          box.appendChild(b);
+        }
+      } catch (e) { st.textContent = "Couldn’t reach Open Library. Check your connection and try again."; }
+    };
+    el.querySelector("#aGo").onclick = run;
+    el.querySelector("#aQ").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+  });
+}
 function openAdd() {
+  if (S.mode === "books") return openAddBook();
   if (!activeKey()) { openSettings("To search TMDB, add a TMDB key here, or ask someone who uses this app to share theirs."); return; }
   openSheet((el, close) => {
     el.innerHTML = `<h2>Add a title</h2>
@@ -433,7 +528,7 @@ function openSettings(msg) {
   });
 }
 function exportBackup() {
-  const data = { format: "watchlists.v1", exportedAt: new Date().toISOString(), lists: listOrder().map(l => ({ id: l.id, name: l.name, pos: l.pos, items: itemsOf(l.id) })) };
+  const data = { format: "watchlists.v1", exportedAt: new Date().toISOString(), lists: allListOrder().map(l => ({ id: l.id, name: l.name, pos: l.pos, ...(l.type ? { type: l.type } : {}), items: itemsOf(l.id) })) };
   const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
   const a = document.createElement("a"); a.href = url; a.download = `watchlists-backup-${todayISO}.json`; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
@@ -443,13 +538,13 @@ $("#importFile").addEventListener("change", async e => {
   try {
     const data = JSON.parse(await f.text());
     if (data.format !== "watchlists.v1" || !Array.isArray(data.lists)) throw new Error("format");
-    const byName = Object.fromEntries(listOrder().map(l => [l.name.toLowerCase(), l.id]));
-    let pos = Math.max(-1, ...listOrder().map(l => l.pos ?? 0)); const fresh = !listOrder().length;
+    const byName = Object.fromEntries(allListOrder().map(l => [l.name.toLowerCase(), l.id]));
+    let pos = Math.max(-1, ...allListOrder().map(l => l.pos ?? 0)); const fresh = !allListOrder().length;
     let ops = [];
     const incoming = new Set(data.lists.flatMap(l => (l.items || []).map(keyOf)));
     const targetNames = new Set(data.lists.map(l => l.name.toLowerCase()));
     let moved = 0;
-    for (const l of listOrder()) {
+    for (const l of allListOrder()) {
       if (targetNames.has(l.name.toLowerCase())) continue;
       const items = itemsOf(l.id), keep = items.filter(it => !incoming.has(keyOf(it)));
       if (keep.length === items.length) continue;
@@ -459,7 +554,7 @@ $("#importFile").addEventListener("change", async e => {
     }
     for (const l of data.lists) {
       const lid = byName[l.name.toLowerCase()] || (S.lists[l.id || slug(l.name)] ? `${slug(l.name)}-${Date.now() % 10000}` : (l.id || slug(l.name)));
-      if (!byName[l.name.toLowerCase()]) ops.push(["set", userDoc("lists", lid), { name: l.name, pos: fresh ? (l.pos ?? ++pos) : ++pos }]);
+      if (!byName[l.name.toLowerCase()]) ops.push(["set", userDoc("lists", lid), { name: l.name, pos: fresh ? (l.pos ?? ++pos) : ++pos, ...(l.type === "books" ? { type: "books" } : {}) }]);
       for (const [id, c] of Object.entries(S.chunks)) if (c.list === lid) ops.push(["del", userDoc("chunks", id)]);
       const items = l.items || [];
       for (let k = 0; k * CHUNK < Math.max(1, items.length); k++) ops.push(["set", userDoc("chunks", `${lid}~${k}`), { list: lid, k, items: items.slice(k * CHUNK, (k + 1) * CHUNK) }]);
@@ -473,11 +568,16 @@ $("#importFile").addEventListener("change", async e => {
   } catch (err) { toast(err.message === "format" ? "That file isn’t a Watch Lists file." : "Couldn’t load that file. Try again."); }
 });
 
+async function newList(n) {
+  let lid = slug(n), k = 2; while (S.lists[lid]) lid = `${slug(n)}-${k++}`;
+  await setDoc(userDoc("lists", lid), { name: n, pos: Math.max(0, ...allListOrder().map(l => l.pos ?? 0)) + 1, ...(S.mode === "books" ? { type: "books" } : {}) });
+  return lid;
+}
 function openManage() {
   openSheet((el, close) => {
     const draw = () => {
       const ls = listOrder();
-      el.innerHTML = `<h2>Your lists</h2><p class="hint">Rename, reorder or add lists. A list can be deleted once it’s empty.</p>
+      el.innerHTML = `<h2>Your ${S.mode === "books" ? "book " : ""}lists</h2><p class="hint">Rename, reorder or add lists. A list can be deleted once it’s empty.</p>
       <div>${ls.map((l, i) => `<div class="listrow"><input id="ln-${esc(l.id)}" value="${esc(l.name)}" aria-label="List name"><span class="n">${itemsOf(l.id).length}</span>
         <button class="btn ghost" data-up="${i}" type="button" aria-label="Move up"${i ? "" : " disabled"}>↑</button>
         <button class="btn ghost" data-dn="${i}" type="button" aria-label="Move down"${i < ls.length - 1 ? "" : " disabled"}>↓</button>
@@ -495,8 +595,7 @@ function openManage() {
       });
       el.querySelector("#newGo").onclick = async () => {
         const n = el.querySelector("#newName").value.trim(); if (!n) return;
-        let lid = slug(n), k = 2; while (S.lists[lid]) lid = `${slug(n)}-${k++}`;
-        try { await setDoc(userDoc("lists", lid), { name: n, pos: Math.max(0, ...ls.map(l => l.pos ?? 0)) + 1 }); toast(`Added ${n}`); draw(); }
+        try { await newList(n); toast(`Added ${n}`); draw(); }
         catch (e) { toast("Couldn’t add the list. Try again."); }
       };
       el.querySelector("#saveNames").onclick = async () => {
@@ -517,6 +616,17 @@ if (window.visualViewport) {
 }
 document.addEventListener("focusin", e => { if (e.target.matches("input[type=search], input[type=text]")) setTimeout(() => e.target.scrollIntoView({ block: "nearest" }), 250); });
 
+/* ---------- Watch Lists / Book Lists switch ---------- */
+function setMode(m) {
+  S.mode = m === "books" ? "books" : "watch"; pref("wl-mode", S.mode);
+  document.querySelectorAll("#modeSeg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === S.mode)));
+  document.documentElement.dataset.mode = S.mode;
+  document.title = S.mode === "books" ? "Book Lists" : "Watch Lists";
+  S.cur = null; S.q = ""; $("#q").value = ""; S.genre = ""; S.sel = null; S.shown = PAGE;
+  renderSelBar(); fillGenres(); render(); window.scrollTo({ top: 0 });
+}
+document.querySelectorAll("#modeSeg button").forEach(b => b.onclick = () => { if (b.dataset.mode !== S.mode) { clearHash(); setMode(b.dataset.mode); } });
+
 /* ---------- controls ---------- */
 let qT; $("#q").addEventListener("input", e => { clearTimeout(qT); qT = setTimeout(() => { S.q = e.target.value; S.shown = PAGE; render(); }, 150); });
 const seg = (ids, key, vals) => ids.forEach((id, i) => $(id).onclick = () => { S[key] = vals[i]; ids.forEach((x, j) => $(x).setAttribute("aria-pressed", String(i === j))); S.shown = PAGE; render(); });
@@ -529,3 +639,4 @@ $("#moreBtn").onclick = () => { S.shown += PAGE * 2; render(); };
 $("#addBtn").onclick = () => openAdd();
 $("#manageBtn").onclick = openManage;
 $("#settingsBtn").onclick = () => openSettings();
+setMode(pref("wl-mode") || "watch");
