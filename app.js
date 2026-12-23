@@ -301,6 +301,59 @@ function pickTrailer(vids) {
   const rank = v => ({ Trailer: 0, Teaser: 1, Clip: 3, Featurette: 4 }[v.type] ?? 5) + (v.official ? 0 : 0.5) + (v.iso_639_1 === "en" ? 0 : 0.2);
   return (vids || []).filter(v => v.site === "YouTube" && v.key).sort((a, b) => rank(a) - rank(b))[0] || null;
 }
+/* ---------- choose a book cover: every edition's cover on Open Library, Wikipedia's, or any image link ---------- */
+async function setBookCover(it, lid, patch) {
+  const items = itemsOf(lid), i = items.findIndex(x => keyOf(x) === keyOf(it)); if (i < 0) throw new Error("gone");
+  const next = { ...items[i] }; delete next.c; delete next.cu; Object.assign(next, patch);
+  const copy = items.slice(); copy[i] = next; await saveList(lid, copy);
+  Object.assign(it, patch); if (!patch.c) delete it.c; if (!patch.cu) delete it.cu;
+  COVER_TRIED.add(keyOf(it));
+}
+const amazonCover = id => `https://images-na.ssl-images-amazon.com/images/P/${encodeURIComponent(id.toUpperCase())}.01.L.jpg`;
+async function openCoverPicker(el, it, lid) {
+  const box = el.querySelector("#cvp"); if (!box) return;
+  if (box.dataset.open) { box.innerHTML = ""; delete box.dataset.open; return; }
+  box.dataset.open = "1";
+  box.innerHTML = `<div class="cvpick"><p class="status" id="cvS">Finding covers from every edition…</p><div class="cvgrid" id="cvG"></div>
+    <label class="f" for="cvU">Or paste an Amazon book page link, or any image link<div class="row"><input id="cvU" class="search" type="url" placeholder="https://www.amazon.com/dp/… or https://…jpg" autocomplete="off"><button class="btn" id="cvUgo" type="button">Use link</button></div></label></div>`;
+  const grid = box.querySelector("#cvG"), st = box.querySelector("#cvS");
+  const pick = async (patch, btn) => {
+    grid.querySelectorAll("button").forEach(b => b.disabled = true);
+    try {
+      await setBookCover(it, lid, patch);
+      const dp = el.querySelector("#dp"); dp.innerHTML = ""; dp.appendChild(posterEl(it, true));
+      box.innerHTML = ""; delete box.dataset.open; toast("Cover updated");
+    } catch (e) { grid.querySelectorAll("button").forEach(b => b.disabled = false); toast("Couldn’t save the cover. Try again."); }
+  };
+  const add = (src, patch, label) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "cvopt"; b.title = label; b.hidden = true;
+    const img = new Image(); img.alt = label; img.loading = "lazy";
+    img.onload = () => { if (!badCover(img)) { b.hidden = false; st.textContent = "Tap a cover to use it."; } };
+    img.src = src; b.appendChild(img);
+    if ((patch.c && patch.c === it.c) || (patch.cu && patch.cu === it.cu)) b.classList.add("cur");
+    b.onclick = () => pick(patch, b); grid.appendChild(b);
+  };
+  box.querySelector("#cvUgo").onclick = async () => {
+    let u = box.querySelector("#cvU").value.trim();
+    if (!/^https:\/\/\S+$/i.test(u)) { toast("Paste a link that starts with https://"); return; }
+    // An Amazon product page link → that edition's cover image (works for books with a 10-character ISBN/ASIN).
+    const am = u.match(/amazon\.[a-z.]+\/(?:.*\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
+    if (am) u = amazonCover(am[1]);
+    if (!(await testCover(u))) { toast("That link didn’t load as a book cover image."); return; }
+    pick({ cu: u });
+  };
+  const seen = new Set();
+  try {
+    const ed = isOL(it) ? await fetch(`https://openlibrary.org/works/${encodeURIComponent(it.i)}/editions.json?limit=100`).then(r => r.ok ? r.json() : { entries: [] }) : { entries: [] };
+    for (const e of ed.entries || []) for (const c of e.covers || []) if (c > 0 && !seen.has(c)) { seen.add(c); add(`https://covers.openlibrary.org/b/id/${c}-M.jpg`, { c }, e.title || it.n); }
+    // Amazon's cover for each edition's ISBN-10, when Amazon has one.
+    const isbns = [...new Set((ed.entries || []).flatMap(e => e.isbn_10 || []))].slice(0, 12);
+    for (const n of isbns) add(amazonCover(n), { cu: amazonCover(n) }, `Amazon (${n})`);
+  } catch (e) {}
+  const w = await wikiBook(it).catch(() => null); if (w?.cover) add(w.cover, { cu: w.cover }, "Wikipedia");
+  setTimeout(() => { if (!grid.querySelector("button:not([hidden])")) st.textContent = "No other covers found. You can paste an image link instead."; }, 4000);
+}
+
 /* ---------- book covers: replace placeholder covers with a real one from another edition, or Wikipedia ---------- */
 const badCover = img => img.naturalWidth < 80 || img.naturalWidth > img.naturalHeight * 1.05;
 const testCover = url => new Promise(res => { const i = new Image(); i.onload = () => res(!badCover(i)); i.onerror = () => res(false); i.src = url; });
@@ -309,7 +362,7 @@ async function fixBookCover(it) {
   const k = keyOf(it), lst = whereIs(it); if (COVER_TRIED.has(k) || !S.uid || !lst) return; COVER_TRIED.add(k);
   let found = null;
   try {
-    const ed = await fetch(`https://openlibrary.org/works/${encodeURIComponent(it.i)}/editions.json?limit=50`).then(r => r.ok ? r.json() : { entries: [] });
+    const ed = isOL(it) ? await fetch(`https://openlibrary.org/works/${encodeURIComponent(it.i)}/editions.json?limit=50`).then(r => r.ok ? r.json() : { entries: [] }) : { entries: [] };
     const ids = [...new Set((ed.entries || []).flatMap(e => e.covers || []).filter(c => c > 0 && c !== it.c))];
     for (const c of ids.slice(0, 12)) if (await testCover(`https://covers.openlibrary.org/b/id/${c}-M.jpg`)) { found = { c }; break; }
   } catch (e) {}
@@ -340,13 +393,15 @@ async function wikiBook(it) {
   })();
   WIKI.set(k, p); return p;
 }
+// Books added by hand (not on Open Library) have ids starting with "M-".
+const isOL = it => /^OL\d+W$/.test(it.i);
 async function bookInfo(it) {
   const k = keyOf(it); if (INFO.has(k)) return INFO.get(k);
   const w = encodeURIComponent(it.i);
-  const [work, rat] = await Promise.all([
+  const [work, rat] = isOL(it) ? await Promise.all([
     fetch(`https://openlibrary.org/works/${w}.json`).then(r => { if (!r.ok) throw new Error("http"); return r.json(); }),
     fetch(`https://openlibrary.org/works/${w}/ratings.json`).then(r => r.ok ? r.json() : {}).catch(() => ({}))
-  ]);
+  ]) : [{}, {}];
   let desc = typeof work.description === "string" ? work.description : work.description?.value || "";
   desc = desc.replace(/\r/g, "").replace(/\(\[source\]\[\d+\]\)|\[source\]\[\d+\]/g, "").split(/\n-{3,}\n/)[0].replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/^\[\d+\]:.*$/gm, "").trim();
   // Many Open Library works have no description; try Wikipedia, then Google Books.
@@ -376,7 +431,7 @@ function openDetail(it, lid) {
   openSheet((el, close) => {
     const book = it.t === "b";
     const tmdb = `https://www.themoviedb.org/${it.t === "t" ? "tv" : "movie"}/${encodeURIComponent(it.i)}`;
-    const ol = `https://openlibrary.org/works/${encodeURIComponent(it.i)}`, gr = `https://www.goodreads.com/search?q=${encodeURIComponent(`${it.n} ${it.a || ""}`.trim())}`;
+    const ol = isOL(it) ? `https://openlibrary.org/works/${encodeURIComponent(it.i)}` : `https://openlibrary.org/search?q=${encodeURIComponent(`${it.n} ${it.a || ""}`.trim())}`, gr = `https://www.goodreads.com/search?q=${encodeURIComponent(`${it.n} ${it.a || ""}`.trim())}`;
     el.innerHTML = `<div class="detail"><div id="dp"></div><div class="facts">
       <h2>${esc(it.n)}</h2>
       <dl class="facts" style="margin:0">
@@ -388,11 +443,13 @@ function openDetail(it, lid) {
         <div id="xf" style="display:contents"></div>
       </dl></div></div>
       <div id="about"><p class="status">${book || activeKey() ? "Loading description…" : "Add a TMDB key in Settings to see the description and trailer."}</p></div>
-      <div class="row">${book ? `<a class="btn" href="${ol}" target="_blank" rel="noopener">Open Library ↗</a><a class="btn" href="${gr}" target="_blank" rel="noopener">Find on Goodreads ↗</a>` : `<a class="btn" href="${tmdb}" target="_blank" rel="noopener">Open on TMDB ↗</a>`}</div>
+      <div class="row">${book ? `<a class="btn" href="${ol}" target="_blank" rel="noopener">Open Library ↗</a><a class="btn" href="${gr}" target="_blank" rel="noopener">Find on Goodreads ↗</a><button class="btn" id="cvBtn" type="button">Change cover</button>` : `<a class="btn" href="${tmdb}" target="_blank" rel="noopener">Open on TMDB ↗</a>`}</div>
       <label class="f" for="mv">Move to list<select id="mv">${listOptions(lid)}</select></label>
       <div class="row"><button class="btn primary" id="mvGo" type="button">Move</button><button class="btn danger" id="rm" type="button">Remove</button><button class="btn ghost" id="cl" type="button">Close</button></div>
+      <div id="cvp"></div>
       <div id="cf"></div>`;
     el.querySelector("#dp").appendChild(posterEl(it, true));
+    if (book) el.querySelector("#cvBtn").onclick = () => openCoverPicker(el, it, lid);
     el.querySelector("#cl").onclick = close;
     if (book) bookInfo(it).then(d => {
       const about = el.querySelector("#about"); if (!about) return;
@@ -455,10 +512,33 @@ function openAddBook() {
       <label class="f" for="aL">Add to list<select id="aL">${listOptions(S.cur || listOrder()[0]?.id)}</select></label>
       <p class="status" id="aS">Searches Open Library. Tap a book to add it in first-published order.</p>
       <div class="results" id="aR"></div>
+      <details class="manual" id="mB"><summary>Can’t find it? Add it yourself</summary>
+        <div class="manualin">
+          <label class="f" for="mT">Title<input id="mT" type="text" autocomplete="off"></label>
+          <div class="two"><label class="f" for="mA">Author<input id="mA" type="text" autocomplete="off"></label><label class="f" for="mY">Year first published<input id="mY" type="text" inputmode="numeric" maxlength="4" autocomplete="off"></label></div>
+          <label class="f" for="mC">Cover: Amazon book page link or image link (optional)<input id="mC" type="url" placeholder="https://www.amazon.com/dp/…" autocomplete="off"></label>
+          <div class="row"><button class="btn primary" id="mGo" type="button">Add book</button><span class="status" id="mS"></span></div>
+        </div></details>
       <div class="row"><button class="btn ghost" id="aX" type="button">Done</button></div>`;
     el.querySelector("#aX").onclick = close;
+    el.querySelector("#mGo").onclick = async e => {
+      const t = el.querySelector("#mT").value.trim(), a = el.querySelector("#mA").value.trim(), y = el.querySelector("#mY").value.trim();
+      let c = el.querySelector("#mC").value.trim(); const ms = el.querySelector("#mS");
+      if (!t) { ms.textContent = "Add a title."; return; }
+      if (y && !/^\d{4}$/.test(y)) { ms.textContent = "Year should be 4 digits."; return; }
+      const am = c.match(/amazon\.[a-z.]+\/(?:.*\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})/i); if (am) c = amazonCover(am[1]);
+      if (c && !/^https:\/\/\S+$/i.test(c)) { ms.textContent = "The cover link should start with https://"; return; }
+      const lid = el.querySelector("#aL").value; if (!lid) { ms.textContent = "Start a book list first."; return; }
+      const it = { i: `M-${Date.now().toString(36)}`, t: "b", n: t, a, y: y ? +y : "", d: y || "" };
+      if (c) { ms.textContent = "Checking the cover…"; if (await testCover(c)) it.cu = c; }
+      e.target.disabled = true;
+      try { await saveList(lid, insertByDate(itemsOf(lid), it)); toast(`Added ${t} to ${S.lists[lid].name}`); ["#mT", "#mA", "#mY", "#mC"].forEach(s => el.querySelector(s).value = ""); ms.textContent = it.cu || !c ? "Added." : "Added, but that cover link didn’t load as an image."; }
+      catch (err) { ms.textContent = "Couldn’t add it. Try again."; }
+      e.target.disabled = false;
+    };
     const run = async () => {
       const q = el.querySelector("#aQ").value.trim(); if (!q) return;
+      el.querySelector("#mT").value ||= q;
       const st = el.querySelector("#aS"), box = el.querySelector("#aR");
       st.textContent = "Searching…"; box.innerHTML = "";
       try {
@@ -467,7 +547,8 @@ function openAddBook() {
         u.searchParams.set("fields", "key,title,author_name,first_publish_year,cover_i,number_of_pages_median,subject,edition_count");
         const r = await fetch(u); if (!r.ok) throw new Error("http");
         const res = ((await r.json()).docs || []).filter(d => d.key && d.title);
-        st.textContent = res.length ? `${res.length} results` : "No matches on Open Library. Try fewer words, or the author’s last name.";
+        st.textContent = res.length ? `${res.length} results` : "No matches on Open Library. Try fewer words or the author’s last name, or add it yourself below.";
+        if (res.length < 3) el.querySelector("#mB").open = true;
         for (const d of res) {
           const it = { i: d.key.replace("/works/", ""), t: "b", n: d.title, a: (d.author_name || [])[0] || "", y: d.first_publish_year || "", d: d.first_publish_year ? String(d.first_publish_year) : "" };
           if (d.cover_i) it.c = d.cover_i; if (d.number_of_pages_median) it.pg = d.number_of_pages_median;
@@ -670,7 +751,8 @@ function setMode(m) {
   S.cur = null; S.q = ""; $("#q").value = ""; S.genre = ""; S.sel = null; S.shown = PAGE;
   renderSelBar(); fillGenres(); render(); window.scrollTo({ top: 0 });
 }
-document.querySelectorAll("#modeSeg button").forEach(b => b.onclick = () => { if (b.dataset.mode !== S.mode) { clearHash(); setMode(b.dataset.mode); } });
+// Tapping either title always lands on that side's "All lists" view, even when it's already the current side.
+document.querySelectorAll("#modeSeg button").forEach(b => b.onclick = () => { clearHash(); $("#sheetHost").innerHTML = ""; setMode(b.dataset.mode); });
 
 /* ---------- controls ---------- */
 let qT; $("#q").addEventListener("input", e => { clearTimeout(qT); qT = setTimeout(() => { S.q = e.target.value; S.shown = PAGE; render(); }, 150); });

@@ -149,3 +149,14 @@ a.btn{color:inherit;text-decoration:none}
 .modes button[aria-pressed="false"]:hover{opacity:.9;background:var(--chip)}
 @media (max-width:480px){.bar{flex-wrap:wrap;row-gap:6px}.bar h1{flex:1 1 100%}.modes button{font-size:20px}#manageBtn{margin-left:auto}}
 .poster.book{aspect-ratio:2/3}
+
+.cvpick{display:grid;gap:10px;border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--bg)}
+.cvgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:8px;max-height:300px;overflow:auto}
+.cvopt{border:2px solid transparent;border-radius:8px;padding:0;background:var(--poster-bg);aspect-ratio:2/3;overflow:hidden;cursor:pointer}
+.cvopt img{width:100%;height:100%;object-fit:cover;display:block}
+.cvopt:hover,.cvopt:focus-visible{border-color:var(--accent)}
+.cvopt.cur{border-color:var(--ink)}
+
+.manual{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg)}
+.manual summary{cursor:pointer;font-weight:600;font-size:14px}
+.manualin{display:grid;gap:10px;margin-top:10px}
