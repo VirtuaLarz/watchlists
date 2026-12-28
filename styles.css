@@ -24,7 +24,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.wrap{max-width:1180px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:2400px;margin:0 auto;padding-left:max(clamp(16px,2.5vw,40px),env(safe-area-inset-left,0px));padding-right:max(clamp(16px,2.5vw,40px),env(safe-area-inset-right,0px))}
 header.top{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 .bar{display:flex;align-items:center;gap:12px;padding-block:12px 8px}
 h1{font:800 22px/1.1 var(--f-display);letter-spacing:-.01em;margin:0;flex:1;min-width:0;text-wrap:balance}
@@ -49,8 +49,7 @@ h1 small{display:block;font:500 12px/1.3 var(--f-body);color:var(--muted);letter
 .notice{border:1px solid var(--line);background:var(--surface);border-radius:12px;padding:12px 14px;margin-block:8px 14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 .notice p{margin:0;flex:1 1 260px;min-width:0}
 .notice b{font-weight:600}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:16px 12px;padding-block:6px 40px}
-@media (min-width:700px){.grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--card,140px),45vw),1fr));gap:16px clamp(10px,1vw,16px);padding-block:6px 40px}
 .card{border:0;background:transparent;padding:0;color:inherit;text-decoration:none;cursor:pointer;-webkit-touch-callout:default;text-align:left;display:flex;flex-direction:column;gap:6px;min-width:0}
 .poster{position:relative;width:100%;aspect-ratio:2/3;border-radius:8px;background-color:var(--poster-bg);background-repeat:no-repeat;box-shadow:var(--shadow);overflow:hidden}
 .poster img{width:100%;height:100%;object-fit:cover;display:block}
@@ -162,3 +161,19 @@ a.btn{color:inherit;text-decoration:none}
 .manualin{display:grid;gap:10px;margin-top:10px}
 
 .hint.warn{color:var(--danger)}
+
+/* lists home tiles scale with the poster size too */
+.lgrid{grid-template-columns:repeat(auto-fill,minmax(min(calc(var(--card,140px) * 1.5),100%),1fr))}
+/* on wide screens list tabs wrap onto a second line instead of scrolling off the edge */
+@media (min-width:900px){.tabs{flex-wrap:wrap;overflow-x:visible;row-gap:6px}}
+.card .t{font-size:clamp(12.5px,calc(var(--card,140px) * .095),16px)}
+.sizer{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:4px 10px;color:var(--muted);font-size:13px}
+.sizer input{width:110px;accent-color:var(--accent)}
+/* detail sheet: Move / Remove / Close stay pinned at the bottom, and the remove confirmation appears in that same spot */
+.actbar{position:sticky;bottom:-16px;margin:0 -18px -16px;padding:12px 18px 16px;background:var(--surface);border-top:1px solid var(--line);display:grid;gap:8px;z-index:2}
+.mvlabel{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--muted);flex:1 1 220px;min-width:0}
+.mvlabel select{flex:1;min-width:0;border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:8px 10px;color:var(--ink);font-weight:400}
+.confirmrow{border:1px solid var(--danger);border-radius:10px;padding:8px 10px}
+.confirmrow[hidden]{display:none}
+.confirmtext{flex:1 1 220px;min-width:0}
+.btn.danger.solid{background:var(--danger);border-color:var(--danger);color:#fff}

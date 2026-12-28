@@ -462,10 +462,16 @@ function openDetail(it, lid) {
       </dl></div></div>
       <div id="about"><p class="status">${book || activeKey() ? "Loading description…" : "Add a TMDB key in Settings to see the description and trailer."}</p></div>
       <div class="row">${book ? `<a class="btn" href="${ol}" target="_blank" rel="noopener">Open Library ↗</a><a class="btn" href="${gr}" target="_blank" rel="noopener">Find on Goodreads ↗</a><button class="btn" id="cvBtn" type="button">Change cover</button>` : `<a class="btn" href="${tmdb}" target="_blank" rel="noopener">Open on TMDB ↗</a>`}</div>
-      <label class="f" for="mv">Move to list<select id="mv">${listOptions(lid)}</select></label>
-      <div class="row"><button class="btn primary" id="mvGo" type="button">Move</button><button class="btn danger" id="rm" type="button">Remove</button><button class="btn ghost" id="cl" type="button">Close</button></div>
       <div id="cvp"></div>
-      <div id="cf"></div>`;
+      <div class="actbar" id="actbar">
+        <div class="row" id="actRow">
+          <label class="mvlabel" for="mv">Move to<select id="mv">${listOptions(lid)}</select></label>
+          <button class="btn primary" id="mvGo" type="button">Move</button>
+          <button class="btn danger" id="rm" type="button">Remove</button>
+          <button class="btn ghost" id="cl" type="button">Close</button>
+        </div>
+        <div class="row confirmrow" id="cf" hidden></div>
+      </div>`;
     el.querySelector("#dp").appendChild(posterEl(it, true));
     if (book) el.querySelector("#cvBtn").onclick = () => openCoverPicker(el, it, lid);
     el.querySelector("#cl").onclick = close;
@@ -497,8 +503,10 @@ function openDetail(it, lid) {
       } catch (err) { e.target.disabled = false; toast("Couldn’t move it. Check your connection and try again."); }
     };
     el.querySelector("#rm").onclick = () => {
-      el.querySelector("#cf").innerHTML = `<div class="confirm"><span>Remove <b>${esc(it.n)}</b> from ${esc(S.lists[lid].name)}?</span><div class="row"><button class="btn danger" id="rmYes" type="button">Remove</button><button class="btn ghost" id="rmNo" type="button">Keep it</button></div></div>`;
-      el.querySelector("#rmNo").onclick = () => el.querySelector("#cf").innerHTML = "";
+      const actionRow = el.querySelector("#actRow"), confirmRow = el.querySelector("#cf");
+      confirmRow.innerHTML = `<span class="confirmtext">Remove <b>${esc(it.n)}</b> from ${esc(S.lists[lid].name)}?</span><button class="btn danger solid" id="rmYes" type="button">Yes, remove</button><button class="btn ghost" id="rmNo" type="button">Keep it</button>`;
+      actionRow.hidden = true; confirmRow.hidden = false; el.querySelector("#rmNo").focus();
+      el.querySelector("#rmNo").onclick = () => { confirmRow.hidden = true; confirmRow.innerHTML = ""; actionRow.hidden = false; el.querySelector("#rm").focus(); };
       el.querySelector("#rmYes").onclick = async e => {
         e.target.disabled = true;
         try { await saveList(lid, itemsOf(lid).filter(x => keyOf(x) !== keyOf(it))); close(); toast("Removed"); }
@@ -779,6 +787,15 @@ const seg = (ids, key, vals) => ids.forEach((id, i) => $(id).onclick = () => { S
 seg(["#fAll", "#fMovie", "#fTv"], "kind", ["all", "movie", "tv"]);
 seg(["#sList", "#sEvery"], "scope", ["list", "every"]);
 S.sort = pref("wl-sort") || "list"; $("#sort").value = S.sort;
+// Card size: the slider sets the smallest width a poster can be; the grid fills the screen with as many as fit.
+function applyCardSize(px) { document.documentElement.style.setProperty("--card", `${px}px`); }
+{
+  const sizeSlider = $("#size"), saved = +pref("wl-size");
+  const startSize = saved >= 80 && saved <= 300 ? saved : (window.innerWidth < 700 ? 110 : 150);
+  sizeSlider.value = startSize; applyCardSize(startSize);
+  sizeSlider.oninput = e => applyCardSize(e.target.value);
+  sizeSlider.onchange = e => pref("wl-size", e.target.value);
+}
 $("#sort").onchange = e => { S.sort = e.target.value; pref("wl-sort", S.sort); S.shown = PAGE; render(); };
 $("#genre").onchange = e => { S.genre = e.target.value; S.shown = PAGE; render(); };
 $("#moreBtn").onclick = () => { S.shown += PAGE * 2; render(); };
